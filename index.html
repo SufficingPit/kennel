@@ -1576,7 +1576,8 @@ function stayDetail(u){
     }, u), 'lk bad'))
   ], s.status==='booked' ? btn('Check in', ()=>tryCheckIn(s, {t:'stay', id:s.id}))
     : s.status==='in' ? [btn('Undo check-in', ()=>{ undoCheckIn(s); commit(); }, 'b2'), btn('Check out', ()=>open({t:'checkout', id:s.id}))]
-    : [btn('Undo check-out', ()=>{ undoCheckOut(s); commit(); }, 'b2')]);
+    : [btn('Undo check-out', ()=>{ const tog = outTogether(s); undoCheckOut(s); tog.forEach(undoCheckOut); commit();
+        if(tog.length) toast(petList(tog.map(petNames))+' checked back in too.'); }, 'b2')]);
 }
 
 // fix when a pet really checked in or out (s.inD/inT, s.outD/outT)
@@ -1597,27 +1598,56 @@ function whenSheet(u){
   ], [err && h('div',{class:'err'}, err), btn('Cancel', back, 'b2'), btn('Save', save, 'b', {disabled:!!err})], back);
 }
 
+// the family's other stays that are checked in now (pets in other kennels, going home together)
+const famStaysIn = s => { const c = stayClient(s); return c ? S.stays.filter(o => o.id!==s.id && o.status==='in' && stayClient(o)===c) : []; };
+// stays checked out together: same family, same checkout day and time
+const outTogether = s => { const c = stayClient(s);
+  return c ? S.stays.filter(o => o.id!==s.id && o.status==='out' && stayClient(o)===c && o.outD===s.outD && o.outT===s.outT) : []; };
 function checkoutSheet(u){
   const s = S.stays.find(x=>x.id===u.id); if(!s) return null;
   // when they're leaving: now, unless she changes it. Leaving early frees the rest of the booked time.
   const f = u.f ||= {d:today(), t:nowHM()};
-  const at = {...s, status:'out', outD:f.d, outT:f.t, outSet:!!f.set};   // the stay as it'll be once checked out
+  const outAt = o => ({...o, status:'out', outD:f.d, outT:f.t, outSet:!!f.set});   // a stay as it'll be once checked out
+  const at = outAt(s);
   const err = stamp(f.d, f.t) <= stayStart(s) ? 'Checkout has to be after check-in.' : '';
   const early = !err && stayEnd(at) < stamp(s.end, s.pick), late = !err && stayEnd(at) > stamp(s.end, s.pick);
-  const finish = paid => { if(err) return; s.status='out'; s.outD = f.d; s.outT = f.t; if(f.set) s.outSet = true; else delete s.outSet; if(paid) s.paid=true; U.sh=null; commit(); };
+  // the family's other pets that are here: ticked to go home too, unless she unticks them
+  const sibs = famStaysIn(s);
+  u.with ||= sibs.map(o => o.id);
+  const tooSoon = o => stamp(f.d, f.t) <= stayStart(o);
+  const group = [s, ...sibs.filter(o => u.with.includes(o.id) && !tooSoon(o))];
+  const many = group.length > 1;
+  const finish = paid => { if(err) return;
+    group.forEach(o => { o.status='out'; o.outD = f.d; o.outT = f.t; if(f.set) o.outSet = true; else delete o.outSet; if(paid) o.paid=true; });
+    U.sh=null; commit(); if(many) toast('Checked out '+petList(group.map(petNames))+'.'); };
   const back = () => open({t:'stay', id:s.id});
   const R0 = S.rates || defaultRates();
   const dc = dayCount(at);
-  return sheet('Check out '+petNames(s), [
+  const allPaid = group.every(o => o.paid);
+  const setCard = on => { group.forEach(o => { if(on) o.card = true; else delete o.card; }); commit(); };
+  const sibRow = o => { const on = u.with.includes(o.id), no = tooSoon(o);
+    const k = kennel(kennelAt(o, today(), nowHM())).name, same = o.end===f.d;
+    return h('button',{class:'chk-row', style:'width:100%;border:0;background:none;text-align:left;font:inherit;color:inherit;padding:0', 'aria-pressed':on && !no, disabled:no,
+        onclick:()=>{ u.with = on ? u.with.filter(x => x!==o.id) : [...u.with, o.id]; render(); }},
+      h('span',{class:'chk'+(on && !no ? ' on' : '')}, on && !no && check()),
+      h('span',{class:'grow'}, h('b',{}, petNames(o)), ' · '+k,
+        h('div',{class:'mut', style:'font-size:13px'}, no ? 'Checked in after this time' : (same ? 'Booked to go home ' : 'Booked until ')+wmd(o.end)+', '+t12(o.pick))));
+  };
+  return sheet('Check out '+petList(group.map(petNames)), [
     h('div',{class:'row'},
       field('Leaving', fieldBtn(wmd(f.d), 'Day', ()=>pickDate('Leaving', f.d, v=>{ f.d = v; f.set = true; }))),
       h('div',{class:'f', style:'flex:0 0 130px'}, h('span',{class:'lbl'},' '), fieldBtn(t12(f.t), 'Time', ()=>pickTime('Leaving at', f.t, v=>{ f.t = v; f.set = true; }, {now:true})))),
     !err && h('p',{class:'mut', style:'margin-top:-4px'}, (early ? 'Early: booked until ' : late ? 'Late: booked until ' : 'Booked until ')+wmd(s.end)+', '+t12(s.pick)+'.'+(dc ? ' '+dc.long+'.' : '')),
     err && h('div',{class:'err'}, err),
-    billCard(at, false),
-    R0.card ? h('div',{style:'margin:10px 0'}, chip((s.card ? '✓ ' : '')+'Paying by card (+'+R0.card+'%)', !!s.card, ()=>{ s.card = !s.card; if(!s.card) delete s.card; commit(); })) : null,
-    h('p',{}, s.paid ? 'This stay is already marked paid.' : 'Has this stay been paid?')],
-    s.paid ? [btn('Cancel', back, 'b2'), btn('Check out', ()=>finish(true), 'b', {disabled:!!err})]
+    sibs.length > 0 && [h('div',{class:'sec'}, 'Going home too?'),
+      h('div',{class:'card', style:'padding:4px 14px'}, sibs.map(sibRow))],
+    many ? [group.map(o => [h('div',{class:'sec'}, petNames(o)+(o.paid ? ' · paid' : '')), billCard(outAt(o), false)]),
+        h('div',{class:'card bill'}, h('div',{class:'bl-row bl-total'}, h('span',{class:'grow'}, 'All together'),
+          h('b',{}, money(group.reduce((a, o) => a + billFor(outAt(o)).total, 0)))))]
+      : billCard(at, false),
+    R0.card ? h('div',{style:'margin:10px 0'}, chip((s.card ? '✓ ' : '')+'Paying by card (+'+R0.card+'%)', !!s.card, ()=>setCard(!s.card))) : null,
+    h('p',{}, allPaid ? (many ? 'These stays are already marked paid.' : 'This stay is already marked paid.') : many ? 'Have these been paid?' : 'Has this stay been paid?')],
+    allPaid ? [btn('Cancel', back, 'b2'), btn('Check out', ()=>finish(true), 'b', {disabled:!!err})]
            : [btn('Not yet', ()=>finish(false), 'b2', {disabled:!!err}), btn('Paid', ()=>finish(true), 'b', {disabled:!!err})], back);
 }
 
