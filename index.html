@@ -1611,9 +1611,10 @@ function checkoutSheet(u){
   const at = outAt(s);
   const err = stamp(f.d, f.t) <= stayStart(s) ? 'Checkout has to be after check-in.' : '';
   const early = !err && stayEnd(at) < stamp(s.end, s.pick), late = !err && stayEnd(at) > stamp(s.end, s.pick);
-  // the family's other pets that are here: ticked to go home too, unless she unticks them
+  // the family's other pets that are here. The ones booked to go home the same day start ticked;
+  // one booked to stay longer is listed but not ticked, so it isn't sent home by accident
   const sibs = famStaysIn(s);
-  u.with ||= sibs.map(o => o.id);
+  u.with ||= sibs.filter(o => o.end===s.end || o.end===f.d).map(o => o.id);
   const tooSoon = o => stamp(f.d, f.t) <= stayStart(o);
   const group = [s, ...sibs.filter(o => u.with.includes(o.id) && !tooSoon(o))];
   const many = group.length > 1;
@@ -1627,7 +1628,7 @@ function checkoutSheet(u){
   const setCard = on => { group.forEach(o => { if(on) o.card = true; else delete o.card; }); commit(); };
   const sibRow = o => { const on = u.with.includes(o.id), no = tooSoon(o);
     const k = kennel(kennelAt(o, today(), nowHM())).name, same = o.end===f.d;
-    return h('button',{class:'chk-row', style:'width:100%;border:0;background:none;text-align:left;font:inherit;color:inherit;padding:0', 'aria-pressed':on && !no, disabled:no,
+    return h('button',{class:'chk-row', style:'width:100%;border:0;background:none;text-align:left;font:inherit;color:inherit;padding:0', 'aria-pressed':String(on && !no), disabled:no,
         onclick:()=>{ u.with = on ? u.with.filter(x => x!==o.id) : [...u.with, o.id]; render(); }},
       h('span',{class:'chk'+(on && !no ? ' on' : '')}, on && !no && check()),
       h('span',{class:'grow'}, h('b',{}, petNames(o)), ' · '+k,
